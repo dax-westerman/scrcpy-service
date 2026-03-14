@@ -52,6 +52,7 @@ function load_container_details() {
     MAP_SCRCPY_DETAILS["SCRCPY_DOCKERFILE"]="${container_path}/${distribution}.Dockerfile"
     MAP_SCRCPY_DETAILS["SCRCPY_DISTRIBUTION"]="${distribution}"
     MAP_SCRCPY_DETAILS["SCRCPY_CONTAINER_NAME"]="scrcpy_d_${distribution}"
+    MAP_SCRCPY_DETAILS["SCRCPY_IMAGE_NAME"]="${MAP_SCRCPY_DETAILS["SCRCPY_CONTAINER_NAME"]}:latest"
     MAP_SCRCPY_DETAILS["SCRCPY_PROJECT_ROOT"]="${project_root}"
 
     log_info "Dockerfile: ${MAP_SCRCPY_DETAILS["SCRCPY_DOCKERFILE"]}"

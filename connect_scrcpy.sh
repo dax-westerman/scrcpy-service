@@ -1,13 +1,10 @@
 #!/usr/bin/bash
 
-# Path to this script
-SCRIPT_PATH="$(realpath "${BASH_SOURCE[0]}")"
-SCRIPT_CMD="$SCRIPT_PATH"
-
 MOCK_ACTIONS=${MOCK_ACTIONS:-false}
+RESTART_DELAY=${RESTART_DELAY:-1}
 
-SERVICE_DEFINITION=/etc/systemd/system/connect_scrcpy.service
-SERVICE_LOG=/var/log/connect_scrcpy.log
+SERVICE_DEFINITION=/etc/systemd/system/scrcpy.d.service
+SERVICE_LOG=/run/scrcpy.d/connect_scrcpy.log
 
 SERVICE_MODE=false
 if [ -n "$INVOCATION_ID" ]; then
@@ -26,7 +23,7 @@ if [ "$SERVICE_MODE" = true ]; then
     START_ERROR_COLOR=""
     START_WARNING_COLOR=""
     END_COLOR=""
-    exec 3>>"$SERVICE_LOG"
+    exec 3>>"$SERVICE_LOG" || exec 3>&2
 else
     # Set to stderr for normal mode
     exec 3>&2
@@ -46,6 +43,10 @@ function log_error() {
 
 function log_warning() {
     echo -e "${START_WARNING_COLOR}[WARNING] $1${END_COLOR}" >&3
+}
+
+function log_newline() {
+    echo "" >&3
 }
 
 ########################################################################
@@ -72,7 +73,7 @@ function enable_service() {
         log_info "Mock mode enabled. Skipping service enable."
         return
     fi
-    sudo systemctl enable connect_scrcpy.service
+    sudo systemctl enable "$(basename "$SERVICE_DEFINITION")"
 }
 
 function start_service() {
@@ -81,7 +82,7 @@ function start_service() {
         log_info "Mock mode enabled. Skipping service start."
         return
     fi
-    sudo systemctl start connect_scrcpy.service
+    sudo systemctl start "$(basename "$SERVICE_DEFINITION")"
 }
 
 function get_display_number() {
@@ -107,7 +108,7 @@ function check_if_scrcpy_available() {
         if [ "$AUTO_INSTALL_PACKAGES" = false ]; then
             log_warning "scrcpy command not found."
             read -p "Do you want to install scrcpy? (y/n): " -n 1 -r
-            echo
+            log_newline
         else
             REPLY="y"
         fi
@@ -137,7 +138,7 @@ function check_if_adb_available() {
             
             log_warning "adb command not found."
             read -p "Do you want to install adb? (y/n): " -n 1 -r
-            echo
+            log_newline
         else
             REPLY="y"
         fi
@@ -193,7 +194,7 @@ function init_config() {
     log_info "Initializing configuration..."
     local config_path=$(get_config_path)
 
-    if [ ! -f "$config_path" ]; then
+    if [ ! -f "$config_path" ] || [ "$FORCE" = true ]; then
 
         if [ ! -z "$device_id" ]; then
             log_info "Using provided device ID: $device_id"
@@ -214,6 +215,7 @@ function init_config() {
                     exit 1
                 fi
             done
+            log_info "Device detected: $device_id"
         fi
         
         log_info "Creating configuration directory at $config_dir..."
@@ -240,11 +242,12 @@ EOF
 function register_service() {
 
     local device_id="$1"
+    local script_cmd="$2"
 
     if [ -f "$SERVICE_DEFINITION" ]; then
         log_warning "Service definition already exists at $SERVICE_DEFINITION"
         read -p "Do you want to overwrite it? (y/n): " -n 1 -r
-        echo
+        log_newline
         if [[ ! $REPLY =~ ^[Yy]$ ]]; then
             log_error "Aborting service registration."
             exit 1
@@ -262,9 +265,11 @@ After=network.target
 
 [Service]
 Type=simple
+RuntimeDirectory=scrcpy.d
 Environment=DISPLAY=$SCRSCP_DISPLAY
 Environment=XAUTHORITY=$SCRSCP_XAUTHORITY
-ExecStart=$SCRIPT_PATH
+Environment=XDG_RUNTIME_DIR=/run/scrcpy.d
+ExecStart=$script_cmd
 StandardOutput=append:$SERVICE_LOG
 StandardError=append:$SERVICE_LOG
 Restart=always
@@ -273,15 +278,40 @@ User=dax
 [Install]
 WantedBy=multi-user.target
 EOF
+
+    log_info "Service definition created at $SERVICE_DEFINITION"
     
     if [ $? -ne 0 ]; then
-        echo "Failed to create service definition. Please check your permissions." >&3
+        log_error "Failed to create service definition. Please check your permissions."
         exit 1
     fi
 
     reload_daemon && \
     enable_service && \
     start_service
+}
+
+function copy_script_to_local_bin() {
+    local script_path="$(realpath "${BASH_SOURCE[0]}")"
+    local local_bin_dir="$HOME/.local/bin"
+    local script_cmd="${local_bin_dir}/$(basename "${script_path}")"
+
+    if [ -f "$script_cmd" ]; then
+        log_warning "Script already exists at $script_cmd"
+        read -p "Do you want to overwrite it? (y/n): " -n 1 -r
+        log_newline
+        if [[ ! $REPLY =~ ^[Yy]$ ]]; then
+            log_error "Aborting script copy."
+            exit 1
+        fi
+    fi
+
+    cp "$script_path" "$script_cmd" && \
+        chmod +x "$script_cmd" && \
+        chown "$(whoami)" "$script_cmd" || \
+        { log_error "Failed to copy the script to ${script_cmd}. Please check your permissions."; exit 1; }
+
+    echo "${script_cmd}"
 }
 
 ########################################################################
@@ -299,8 +329,23 @@ if [ -n "$INVOCATION_ID" ]; then
         adb -s "$SCRSCP_DEVICE_ID" wait-for-device
         log_info "Device $SCRSCP_DEVICE_ID is now available. Starting scrcpy..."
         scrcpy -s "$SCRSCP_DEVICE_ID"
-        log_info "scrcpy exited. Restarting in 5 seconds..."
-        sleep 5
+        exit_code=$?
+        USER_CLOSED_APP=$((exit_code == 0))
+        PHONE_DISCONNECTED=$((exit_code == 2))
+        ADB_CONNECTION_STATE=$(( "$(adb -s "$SCRSCP_DEVICE_ID" get-state 2>&1)" != "device" ))
+
+        if [ $USER_CLOSED_APP -eq 1 ]; then
+            log_info "scrcpy was closed by the user. Restarting when the device becomes available again."
+
+            
+        elif [ $PHONE_DISCONNECTED -eq 1 ] || [ $ADB_CONNECTION_STATE -eq 1 ]; then
+            log_warning "Device $SCRSCP_DEVICE_ID disconnected. Restarting scrcpy when it becomes available again."
+        else
+            log_error "scrcpy exited with an unexpected error (exit code: $exit_code). Restarting..."
+        fi
+        
+        log_info "scrcpy exited. Restarting in ${RESTART_DELAY} seconds..."
+        sleep "$RESTART_DELAY"
     done
 
 else
@@ -308,11 +353,20 @@ else
     REGISTER_SERVICE=false
     SCRSCP_DEVICE_ID=""
     AUTO_INSTALL_PACKAGES=false
+    FORCE=false
 
     while [ $# -gt 0 ]; do
         case "$1" in
             --register|-r)
                 REGISTER_SERVICE=true
+                ;;
+            --start)
+                sudo systemctl start scrcpy.d.service
+                exit 0
+                ;;
+            --stop)
+                sudo systemctl stop scrcpy.d.service
+                exit 0
                 ;;
             --device|-d)
                 shift
@@ -326,18 +380,23 @@ else
             --packages)
                 AUTO_INSTALL_PACKAGES=true
                 ;;
+            --force|-f)
+                FORCE=true
+                ;;
             --help|-h)
-                echo "Usage: $0 [options]"
-                echo "Options:"
-                echo "  --register, -r          Register the script as a systemd service"
-                echo "  --device <device_id>, -d <device_id>  Specify the device ID to connect to (optional)"
-                echo "  --adb                   Automatically install adb if it's not found (optional)"
-                echo "  --help, -h              Show this help message"
+                log_info "Usage: $0 [options]"
+                log_info "Options:"
+                log_info "  --register, -r                          Register the script as a systemd service"
+                log_info "  --device <device_id>, -d <device_id>    Specify the device ID to connect to (optional)"
+                log_info "  --adb                                   Automatically install adb if it's not found (optional)"
+                log_info "  --packages                              Automatically install adb and scrcpy if they're not found (optional)"
+                log_info "  --force, -f                             Force re-registration of the service even if it already exists (use with caution)"
+                log_info "  --help, -h                              Show this help message"
                 exit 0
                 ;;
             *)
                 log_error "Unknown option: $1"
-                echo "Use --help to see available options."
+                log_info "Use --help to see available options."
                 exit 1
                 ;;
         esac
@@ -350,10 +409,14 @@ else
     fi
 
     log_info "Registering the service..."
-    register_service "${SCRSCP_DEVICE_ID}"
+    script_cmd=$(copy_script_to_local_bin)
+    register_service "${SCRSCP_DEVICE_ID}" "${script_cmd}"
     log_info "Service registered successfully."
     log_info "You can check the service status with: sudo systemctl status connect_scrcpy.service"
     log_info "Logs will be available at: $SERVICE_LOG"
+    log_info "Tailing the log file (ctrl-c to stop)..."
+
+    tail -n 20 -f "${SERVICE_LOG}"
 
 fi
 

@@ -1,0 +1,28 @@
+# Ignore VCS and config
+.git
+.gitignore
+
+# Ignore scripts and build helpers
+.scripts/
+!.scripts/coverage_test.sh
+
+*.sh
+!coverage_test.sh
+!connect_scrcpy.sh
+
+# Ignore build logs and temp files
+*.log
+*.tmp
+*.swp
+
+# Ignore OS-specific files
+.DS_Store
+
+# Ignore Python cache (if present)
+__pycache__/
+
+# Ignore node_modules (if present)
+node_modules/
+
+# Ignore containers directory if not needed in build context
+containers/

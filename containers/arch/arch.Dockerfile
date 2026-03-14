@@ -4,7 +4,8 @@ RUN echo "Builder stage..."
 
 FROM archlinux:latest
 
-COPY --from=builder /usr/share/scrcpy.d /usr/share/scrcpy.d
-COPY --from=builder /usr/bin/sudo /usr/bin/sudo
+COPY --from=builder /tmp/scrcpy_files.tar.gz /tmp/scrcpy_files.tar.gz
+RUN tar -xzf /tmp/scrcpy_files.tar.gz -C / && rm /tmp/scrcpy_files.tar.gz
 
-RUN echo 'echo -e "Run\n\n/usr/share/scrcpy.d/connect_scrcpy.sh --register --device xyz\n\n to register the test device."' | tee /etc/profile.d/custom.sh >> /etc/bash.bashrc
+RUN echo "Testing the scrcpy installation in the final image..."
+ENTRYPOINT [ "/usr/share/scrcpy.d/coverage_test.sh" ]

@@ -4,6 +4,8 @@ RUN echo > /tmp/file-list.txt
 
 RUN apt-get update && apt-get install -y curl vim
 
+FROM stage_1 AS stage_2
+
 #--------------- vi ------------------------------------
 
 RUN echo /usr/bin/vi >> /tmp/file-list.txt
@@ -70,6 +72,6 @@ RUN echo /usr/bin/coverage_test.sh >> /tmp/file-list.txt
 
 RUN tar -czf /tmp/scrcpy_files.tar.gz -T /tmp/file-list.txt
 
-FROM stage_1 AS builder
+FROM stage_2 AS builder
 
 RUN echo "builder completed"
